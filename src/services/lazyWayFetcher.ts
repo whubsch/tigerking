@@ -1,13 +1,24 @@
 import { OsmWay } from "../objects";
-import { fetchWayFromApi } from "./osmApi";
+import { fetchWayFromApi, WayGoneError } from "./osmApi";
 
 const PREFETCH_DELAY_MS = 100; // Delay between requests to respect rate limits
 
 interface LazyWayFetcherOptions {
   wayIds: number[];
+  /**
+   * When true, a way whose live tags no longer match the original search
+   * (tiger:reviewed=no and no fixme:tigerking) is treated as unavailable.
+   * The ID lists come from a periodically refreshed QLever snapshot, so this
+   * catches ways that were reviewed or tagged since the snapshot was taken.
+   */
+  requireUnreviewed?: boolean;
   onWayLoaded?: (way: OsmWay, wayId: number) => void;
   onError?: (error: string, wayId: number) => void;
 }
+
+const stillNeedsReview = (way: OsmWay): boolean =>
+  way.tags["tiger:reviewed"] === "no" &&
+  way.tags["fixme:tigerking"] === undefined;
 
 /**
  * Service to manage lazy loading of way details from OSM API
@@ -15,6 +26,9 @@ interface LazyWayFetcherOptions {
  */
 export class LazyWayFetcher {
   private wayIds: number[];
+  private requireUnreviewed: boolean;
+  /** Ways that are deleted/missing, or no longer need review. */
+  private unavailable: Set<number> = new Set();
   private cache: Map<number, OsmWay> = new Map();
   private fetchPromises: Map<number, Promise<OsmWay | null>> = new Map();
   private onWayLoaded?: (way: OsmWay, wayId: number) => void;
@@ -24,6 +38,7 @@ export class LazyWayFetcher {
 
   constructor(options: LazyWayFetcherOptions) {
     this.wayIds = options.wayIds;
+    this.requireUnreviewed = options.requireUnreviewed ?? false;
     this.onWayLoaded = options.onWayLoaded;
     this.onError = options.onError;
   }
@@ -36,6 +51,15 @@ export class LazyWayFetcher {
     // Optionally clear cache when IDs change
     this.cache.clear();
     this.fetchPromises.clear();
+    this.unavailable.clear();
+  }
+
+  /**
+   * True if the way was found to be deleted or no longer in need of review.
+   * Only meaningful after the way has been fetched.
+   */
+  isUnavailable(wayId: number): boolean {
+    return this.unavailable.has(wayId);
   }
 
   /**
@@ -64,6 +88,10 @@ export class LazyWayFetcher {
    * Returns a promise that resolves when the way is loaded
    */
   async fetch(wayId: number): Promise<OsmWay | null> {
+    if (this.unavailable.has(wayId)) {
+      return null;
+    }
+
     // Return cached version if available
     const cached = this.cache.get(wayId);
     if (cached) {
@@ -94,10 +122,20 @@ export class LazyWayFetcher {
   private async performFetch(wayId: number): Promise<OsmWay | null> {
     try {
       const way = await fetchWayFromApi(wayId);
+      if (this.requireUnreviewed && !stillNeedsReview(way)) {
+        console.info(`Skipping way ${wayId}: no longer needs review`);
+        this.unavailable.add(wayId);
+        return null;
+      }
       this.cache.set(wayId, way);
       this.onWayLoaded?.(way, wayId);
       return way;
     } catch (error) {
+      if (error instanceof WayGoneError) {
+        console.info(`Skipping way ${wayId}: ${error.message}`);
+        this.unavailable.add(wayId);
+        return null;
+      }
       const errorMsg = error instanceof Error ? error.message : String(error);
       console.error(`Error fetching way ${wayId}:`, errorMsg);
       this.onError?.(errorMsg, wayId);

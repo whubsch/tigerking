@@ -62,13 +62,14 @@ const useWayManagement = ({
     loadCurrentWay();
   }, [currentWay, wayIds, getCachedWay, getCurrentWayDetails, overpassWays]);
 
-  const currentWayCoordinates = useMemo<[number, number][]>(() => {
-    return (
+  // Must be memoized: WayMap rebuilds the map whenever this array changes identity
+  const currentWayCoordinates = useMemo<[number, number][]>(
+    () =>
       currentWayDetails?.geometry.map(
         (coord) => [coord.lon, coord.lat] as [number, number],
-      ) || []
-    );
-  }, [currentWayDetails]);
+      ) || [],
+    [currentWayDetails],
+  );
 
   return {
     currentWayCoordinates,

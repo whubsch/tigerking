@@ -10,6 +10,7 @@ import BboxCard from "./BboxCard";
 import { OsmWay } from "../objects";
 import { useChangesetStore } from "../stores/useChangesetStore";
 import { BBox } from "../stores/useBboxStore";
+import { useWayStore } from "../stores/useWayStore";
 
 interface LeftPaneProps {
   showRelationHeading: boolean;
@@ -57,6 +58,7 @@ const LeftPane: React.FC<LeftPaneProps> = ({
   onSubmit,
 }) => {
   const { relation } = useChangesetStore();
+  const { setCachedWay } = useWayStore();
 
   const [currentWayDetails, setCurrentWayDetails] = useState<OsmWay | null>(
     null,
@@ -82,10 +84,10 @@ const LeftPane: React.FC<LeftPaneProps> = ({
     updatedTags: Record<string, string | undefined>,
   ) => {
     if (currentWayDetails) {
-      setCurrentWayDetails({
-        ...currentWayDetails,
-        tags: updatedTags,
-      });
+      const updatedWay = { ...currentWayDetails, tags: updatedTags };
+      setCurrentWayDetails(updatedWay);
+      // Persist the edit so submit/fix actions see the edited tags
+      setCachedWay(updatedWay.id, updatedWay);
     }
   };
 

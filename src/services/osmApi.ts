@@ -1,5 +1,17 @@
 import { OsmWay, Coordinate } from "../objects";
 
+/** Thrown when the OSM API reports a way as missing (404) or deleted (410). */
+export class WayGoneError extends Error {
+  constructor(wayId: number | string, status: number) {
+    super(
+      status === 410
+        ? `Way ${wayId} has been deleted`
+        : `Way ${wayId} was not found`,
+    );
+    this.name = "WayGoneError";
+  }
+}
+
 interface ElementDetails {
   tags: Record<string, string>;
   id: number;
@@ -38,7 +50,7 @@ const parseOsmXmlWay = (xmlText: string): OsmWay | null => {
     const tagEl = tagElements[i];
     const key = tagEl.getAttribute("k");
     const value = tagEl.getAttribute("v");
-    if (key && value) {
+    if (key && value !== null) {
       tags[key] = value;
     }
   }
@@ -162,10 +174,8 @@ export const fetchWayFromApi = async (
     );
 
     if (!response.ok) {
-      if (response.status === 404) {
-        throw new Error("Way not found");
-      } else if (response.status === 410) {
-        throw new Error("Way has been deleted");
+      if (response.status === 404 || response.status === 410) {
+        throw new WayGoneError(wayId, response.status);
       }
       throw new Error(`HTTP error! status: ${response.status}`);
     }

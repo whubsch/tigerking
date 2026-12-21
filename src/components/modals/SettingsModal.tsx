@@ -63,7 +63,7 @@ const SettingsModal: React.FC<SettingsModalProps> = ({ isOpen, onClose }) => {
           <div>
             <h3 className="text-md font-medium">Include Tracks</h3>
             <p className="text-sm text-gray-500">
-              Include track ways in Overpass queries
+              Include track ways in searches
             </p>
           </div>
           <Switch

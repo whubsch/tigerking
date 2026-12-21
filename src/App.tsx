@@ -9,7 +9,7 @@ import UploadModal from "./components/modals/UploadModal";
 import HelpModal from "./components/modals/HelpModal";
 import AreaCompletedModal from "./components/modals/AreaCompletedModal";
 import { detectAbbreviatedStreetName } from "./components/TagFixAlert.utils";
-import { overpassService } from "./services/overpass";
+import { fetchWayIdsInBbox, fetchWayIdsInRelation } from "./services/qlever";
 import { shuffleArray } from "./services/orderWays";
 import useWayManagement from "./hooks/useWayManagement";
 import ErrorModal from "./components/modals/ErrorModal";
@@ -60,7 +60,6 @@ const App: React.FC = () => {
   );
 
   const {
-    overpassWays,
     currentWay,
     uploadWays,
     wayIds,
@@ -112,9 +111,6 @@ const App: React.FC = () => {
 
   const applyLaneTagFixes = useCallback(
     (tags: Tags): Tags => {
-      const currentWayTags = overpassWays[currentWay]?.tags;
-      if (!currentWayTags) return tags;
-
       const updatedTags = { ...tags };
 
       // Remove lane tags on unpaved surfaces if action is "remove"
@@ -127,14 +123,12 @@ const App: React.FC = () => {
 
       return updatedTags;
     },
-    [overpassWays, currentWay, laneTagFixAction],
+    [laneTagFixAction],
   );
 
   const applyNameFixes = useCallback(
     (tags: Tags): Tags => {
-      const currentWayTags = overpassWays[currentWay]?.tags;
-      if (!currentWayTags) return tags;
-
+      const currentWayTags = tags;
       const updatedTags = { ...tags };
 
       // Fix 1: Expand abbreviated street names
@@ -160,13 +154,7 @@ const App: React.FC = () => {
 
       return updatedTags;
     },
-    [
-      overpassWays,
-      currentWay,
-      nameFixAction,
-      getNumberedNameTagToFix,
-      streetAbbreviationAction,
-    ],
+    [nameFixAction, getNumberedNameTagToFix, streetAbbreviationAction],
   );
 
   const addDetailTags = useCallback((): Tags => {
@@ -239,7 +227,7 @@ const App: React.FC = () => {
   );
 
   const deduplicateNewWays = useCallback(
-    (wayIds: number[], shuffle = true) => {
+    (wayIds: number[], shuffle = true, requireUnreviewed = true) => {
       // Filter way IDs by upload status
       const unprocessedWayIds = wayIds.filter(
         (wayId) => !uploadWays.some((uploadedWay) => uploadedWay.id === wayId),
@@ -256,6 +244,7 @@ const App: React.FC = () => {
       // Initialize the LazyWayFetcher with the way IDs
       const fetcher = new LazyWayFetcher({
         wayIds: processedWayIds,
+        requireUnreviewed,
         onWayLoaded: (way, wayId) => {
           setCachedWay(wayId, way);
         },
@@ -303,7 +292,7 @@ const App: React.FC = () => {
           setIsRelationLoading(true);
           setShowRelationHeading(true);
           try {
-            const ids = await overpassService.fetchWayIdsInRelation(relationId);
+            const ids = await fetchWayIdsInRelation(relationId);
             if (ids.length === 0) {
               setShowAreaCompletedModal(true);
             } else {
@@ -312,7 +301,7 @@ const App: React.FC = () => {
             }
           } catch (error) {
             setError(
-              "Error fetching OSM data! This usually means the Overpass server has rejected the request. Try again on smaller area. Details: " +
+              "Error fetching the list of ways to review from QLever. Try again, or try a smaller area. Details: " +
                 error,
             );
           } finally {
@@ -327,16 +316,17 @@ const App: React.FC = () => {
       const fetchWay = async (wayId: string) => {
         setIsRelationLoading(true);
         setShowRelationHeading(false);
-        const wayIdStrings = wayId.split(",");
+        const ids = wayId
+          .split(",")
+          .map((id) => Number(id.trim()))
+          .filter((id) => Number.isInteger(id) && id > 0);
         try {
-          const ways = await overpassService.fetchWays(wayIdStrings);
           setCurrentWay(0);
-          // Convert OsmWay objects to just IDs for lazy loading
-          const ids = ways.map((way) => way.id);
-          deduplicateNewWays(ids, false);
+          // Explicitly requested ways are loaded live; no review-status check
+          deduplicateNewWays(ids, false, false);
         } catch (error) {
           setError(
-            "Error fetching OSM data! This usually means the Overpass server has rejected the request. Try again on smaller area. Details: " +
+            "Error fetching the list of ways to review from QLever. Try again, or try a smaller area. Details: " +
               error,
           );
         } finally {
@@ -350,7 +340,7 @@ const App: React.FC = () => {
         if (bboxState.north) {
           setIsRelationLoading(true);
           try {
-            const ids = await overpassService.fetchWayIdsInBbox([
+            const ids = await fetchWayIdsInBbox([
               bboxState.south,
               bboxState.west,
               bboxState.north,
@@ -364,7 +354,7 @@ const App: React.FC = () => {
             }
           } catch (error) {
             setError(
-              "Error fetching OSM data! This usually means the Overpass server has rejected the request. Try again on smaller area. Details: " +
+              "Error fetching the list of ways to review from QLever. Try again, or try a smaller area. Details: " +
                 error,
             );
           } finally {
@@ -385,7 +375,7 @@ const App: React.FC = () => {
         if (bboxState.north) {
           setIsRelationLoading(true);
           try {
-            const ids = await overpassService.fetchWayIdsInBbox([
+            const ids = await fetchWayIdsInBbox([
               bboxState.south,
               bboxState.west,
               bboxState.north,
@@ -399,7 +389,7 @@ const App: React.FC = () => {
             }
           } catch (error) {
             setError(
-              "Error fetching OSM data! This usually means the Overpass server has rejected the request. Try again on smaller area. Details: " +
+              "Error fetching the list of ways to review from QLever. Try again, or try a smaller area. Details: " +
                 error,
             );
           } finally {
@@ -536,6 +526,23 @@ const App: React.FC = () => {
     setShowFinishedModal,
     resetTags,
   ]);
+
+  // Skip ways that were deleted or already reviewed since the QLever snapshot
+  useEffect(() => {
+    if (!lazyFetcher || currentWay < 0 || currentWay >= wayIds.length) return;
+
+    let cancelled = false;
+    const wayId = wayIds[currentWay];
+    lazyFetcher.fetch(wayId).then(() => {
+      if (!cancelled && lazyFetcher.isUnavailable(wayId)) {
+        handleEnd();
+      }
+    });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [lazyFetcher, currentWay, wayIds, handleEnd]);
 
   const handleActions = useMemo(
     () => ({
